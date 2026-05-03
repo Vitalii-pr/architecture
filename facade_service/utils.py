@@ -1,5 +1,6 @@
 import uuid
 import asyncio
+import random
 import time
 from typing import Callable, Awaitable
 from config import settings
@@ -50,29 +51,36 @@ async def with_retry(request_fn: Callable[[httpx.AsyncClient], Awaitable[httpx.R
     raise last_exception
 
 
+def _random_logging_url() -> str:
+    return random.choice(settings.logging_service_urls)
+
+
 async def send_message_to_logging_service(logging_request: CounterServiceRequest):
+    url = _random_logging_url()
     return await with_retry(lambda client: client.post(
-        f"http://{settings.LOGGING_SERVICE_HOST}:{settings.LOGGING_SERVICE_PORT}/",
-        data=logging_request.model_dump_json(exclude={"timestamp"}),
+        f"{url}/",
+        json=logging_request.model_dump(exclude={"timestamp"}),
     ), service="logging_service")
 
 
 async def send_message_to_counter_service(counter_request: CounterServiceRequest) -> UpdateBalanceResponse:
     return await with_retry(lambda client: client.post(
         f"http://{settings.COUNTER_SERVICE_HOST}:{settings.COUNTER_SERVICE_PORT}/transaction",
-        data=counter_request.model_dump_json(exclude={"transaction_id", "timestamp"}),
+        json=counter_request.model_dump(exclude={"transaction_id", "timestamp"}),
     ), service="counter_service")
 
 
 async def get_logs():
+    url = _random_logging_url()
     return await with_retry(lambda client: client.get(
-        f"http://{settings.LOGGING_SERVICE_HOST}:{settings.LOGGING_SERVICE_PORT}/"
+        f"{url}/"
     ), service="logging_service")
 
 
 async def get_transactions(user_id: str):
+    url = _random_logging_url()
     return await with_retry(lambda client: client.get(
-        f"http://{settings.LOGGING_SERVICE_HOST}:{settings.LOGGING_SERVICE_PORT}/transactions/{user_id}"
+        f"{url}/transactions/{user_id}"
     ), service="logging_service")
 
 

@@ -9,8 +9,6 @@ from schemas import CounterRequest, CounterServiceRequest
 app = FastAPI()
 
 
-
-
 @app.post("/")
 async def update_balance(counter_request: CounterRequest):
     counter_request_with_id = CounterServiceRequest(
