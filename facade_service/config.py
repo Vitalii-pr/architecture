@@ -2,19 +2,20 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    LOGGING_SERVICE_URLS: str = "http://localhost:8001,http://localhost:8003,http://localhost:8004"
-    COUNTER_SERVICE_HOST: str = "localhost"
-    COUNTER_SERVICE_PORT: int = 8002
+    CONFIG_SERVER_URL: str = "http://localhost:8500"
+    KAFKA_BOOTSTRAP_SERVERS: str = "localhost:9092"
+    KAFKA_TOPIC: str = "counter-transactions"
+
+    LOGGING_SERVICE_NAME: str = "logging-service"
+    COUNTER_SERVICE_NAME: str = "counter-service"
+
     RETRY_MAX_ATTEMPTS: int = 3
     RETRY_BASE_DELAY: float = 1
     RETRY_TIMEOUT: float = 5.0
+    DISCOVERY_TIMEOUT: float = 3.0
 
     class Config:
         env_file = ".env"
-
-    @property
-    def logging_service_urls(self) -> list[str]:
-        return [url.strip() for url in self.LOGGING_SERVICE_URLS.split(",")]
 
 
 settings = Settings()
