@@ -4,10 +4,9 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-import httpx
 from aiokafka import AIOKafkaConsumer
 from aiokafka.errors import KafkaConnectionError
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,30 +17,12 @@ from schemas import UpdateBalanceResponse
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-KAFKA_TOPIC = "counter-transactions"
-KAFKA_GROUP = "counter-service-group"
+KAFKA_TOPIC = os.environ["KAFKA_TOPIC"]
+KAFKA_GROUP = os.environ["KAFKA_GROUP"]
+KAFKA_BOOTSTRAP = os.environ["KAFKA_BOOTSTRAP_SERVERS"]
 
-
-async def register_with_config_server():
-    config_url = os.environ.get("CONFIG_SERVER_URL")
-    service_name = os.environ.get("SERVICE_NAME", "counter-service")
-    service_host = os.environ.get("SERVICE_HOST")
-    service_port = int(os.environ.get("SERVICE_PORT", "8080"))
-    if not (config_url and service_host):
-        logger.warning("CONFIG_SERVER_URL or SERVICE_HOST not set — skipping registration")
-        return
-    payload = {"name": service_name, "host": service_host, "port": service_port}
-    for attempt in range(1, 6):
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.post(f"{config_url}/register", json=payload)
-                r.raise_for_status()
-            logger.info("registered with config-server: %s", payload)
-            return
-        except Exception as e:
-            logger.warning("register attempt %s failed: %s", attempt, e)
-            await asyncio.sleep(2)
-    logger.error("failed to register with config-server after 5 attempts")
+_consumer_task: asyncio.Task | None = None
+_db_ready = False
 
 
 async def apply_transaction(payload: dict):
@@ -59,10 +40,9 @@ async def apply_transaction(payload: dict):
 
 
 async def consume_loop():
-    bootstrap = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
     consumer = AIOKafkaConsumer(
         KAFKA_TOPIC,
-        bootstrap_servers=bootstrap,
+        bootstrap_servers=KAFKA_BOOTSTRAP,
         group_id=KAFKA_GROUP,
         auto_offset_reset="earliest",
         enable_auto_commit=False,
@@ -91,20 +71,30 @@ async def consume_loop():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _consumer_task, _db_ready
     await init_db()
-    await register_with_config_server()
-    consumer_task = asyncio.create_task(consume_loop())
+    _db_ready = True
+    _consumer_task = asyncio.create_task(consume_loop())
     try:
         yield
     finally:
-        consumer_task.cancel()
+        _consumer_task.cancel()
         try:
-            await consumer_task
+            await _consumer_task
         except asyncio.CancelledError:
             pass
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/readyz")
+async def readyz():
+    if not _db_ready:
+        raise HTTPException(status_code=503, detail="DB not ready")
+    if _consumer_task is None or _consumer_task.done():
+        raise HTTPException(status_code=503, detail="consumer not running")
+    return {"status": "ready"}
 
 
 @app.get("/")
