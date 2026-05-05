@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import httpx
 from aiokafka import AIOKafkaProducer
 from aiokafka.errors import KafkaConnectionError
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
 import utils
@@ -43,6 +43,13 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/readyz")
+async def readyz():
+    if producer is None:
+        raise HTTPException(status_code=503, detail="kafka producer not ready")
+    return {"status": "ready"}
 
 
 @app.post("/")
