@@ -1,12 +1,10 @@
-import asyncio
 import json
 import os
 import logging as py_logging
 from contextlib import asynccontextmanager
 
 import hazelcast
-import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from schemas import LogMessage
 
 py_logging.basicConfig(level=py_logging.INFO)
@@ -16,45 +14,25 @@ hz_client: hazelcast.HazelcastClient | None = None
 messages_map = None
 
 
-async def register_with_config_server():
-    config_url = os.environ.get("CONFIG_SERVER_URL")
-    service_name = os.environ.get("SERVICE_NAME", "logging-service")
-    service_host = os.environ.get("SERVICE_HOST")
-    service_port = int(os.environ.get("SERVICE_PORT", "8080"))
-    if not (config_url and service_host):
-        logger.warning("CONFIG_SERVER_URL or SERVICE_HOST not set — skipping registration")
-        return
-    payload = {"name": service_name, "host": service_host, "port": service_port}
-    for attempt in range(1, 6):
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                r = await client.post(f"{config_url}/register", json=payload)
-                r.raise_for_status()
-            logger.info("registered with config-server: %s", payload)
-            return
-        except Exception as e:
-            logger.warning("register attempt %s failed: %s", attempt, e)
-            await asyncio.sleep(2)
-    logger.error("failed to register with config-server after 5 attempts")
+def parse_members(raw: str) -> list[str]:
+    return [m.strip() for m in raw.split(",") if m.strip()]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global hz_client, messages_map
 
-    hz_port = int(os.environ.get("HAZELCAST_PORT", 5701))
-    hz_host = os.environ.get("HAZELCAST_HOST", "localhost")
-    cluster_members = [f"{hz_host}:{hz_port}"]
+    cluster_name = os.environ["HZ_CLUSTER_NAME"]
+    members = parse_members(os.environ["HZ_MEMBERS"])
+    map_name = os.environ.get("HZ_MAP_NAME", "messages")
 
-    logger.info(f"Connecting to Hazelcast cluster at {cluster_members}")
+    logger.info("connecting to Hazelcast cluster=%s members=%s", cluster_name, members)
     hz_client = hazelcast.HazelcastClient(
-        cluster_name="dev",
-        cluster_members=cluster_members,
+        cluster_name=cluster_name,
+        cluster_members=members,
     )
-    messages_map = hz_client.get_map("messages").blocking()
-    logger.info("Connected to Hazelcast")
-
-    await register_with_config_server()
+    messages_map = hz_client.get_map(map_name).blocking()
+    logger.info("connected to Hazelcast")
 
     yield
 
@@ -65,17 +43,21 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.get("/readyz")
+async def readyz():
+    if messages_map is None:
+        raise HTTPException(status_code=503, detail="Hazelcast not connected")
+    return {"status": "ready"}
+
+
 @app.post("/")
 async def root(message: LogMessage):
-    instance = os.environ.get("SERVICE_HOST", "logging")
+    pod = os.environ.get("HOSTNAME", "logging")
     logger.info("[%s] received log: user=%s amount=%s tx=%s",
-                instance, message.user_id, message.amount, message.transaction_id)
+                pod, message.user_id, message.amount, message.transaction_id)
     entry = {"transaction_id": message.transaction_id, "amount": message.amount}
     existing = messages_map.get(message.user_id)
-    if existing:
-        transactions = json.loads(existing)
-    else:
-        transactions = []
+    transactions = json.loads(existing) if existing else []
     transactions.append(entry)
     messages_map.put(message.user_id, json.dumps(transactions))
     return {"status": "success"}
